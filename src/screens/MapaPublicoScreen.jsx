@@ -6,13 +6,16 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { useRecorridosActivos } from "../hooks/useRecorridosActivos";
 import { useRutaCercana } from "../hooks/useRutaCercana";
 import { useUbicacionContext } from "../context/UbicacionContext";
 import MapaRecorridos from "../components/MapaRecorridos";
-import TarjetaRuta from "../components/TarjetaRuta";
-import IndicadorCercania from "../components/IndicadorCercania";
+import EstadoConexionBadge from "../components/EstadoConexionBadge";
+import TarjetaRutaCercana from "../components/TarjetaRutaCercana";
 
 function PantallaCarga() {
   return (
@@ -36,8 +39,9 @@ function PantallaError({ mensaje, onReintentar }) {
 }
 
 export default function MapaPublicoScreen({ navigation }) {
+  const insets = useSafeAreaInsets();
   const mapaRef = useRef(null);
-  const { marcadores, cargando, error, estaActualizado, reintentar } =
+  const { marcadores = [], cargando, error, estaActualizado, reintentar } =
     useRecorridosActivos();
   const {
     coordenadas,
@@ -79,6 +83,39 @@ export default function MapaPublicoScreen({ navigation }) {
     );
     return match?.velocidadMs ?? null;
   }, [rutaMasCercana, marcadores]);
+
+  /**
+   * Fuente de datos de la tarjeta flotante: prioriza el camión seleccionado
+   * (con métricas live) y cae a la ruta más cercana de la RPC.
+   */
+  const camionTarjeta = useMemo(() => {
+    if (seleccionadoLive) {
+      return {
+        nombreRuta: seleccionadoLive.ruta?.nombre_ruta || "Ruta sin nombre",
+        placa: seleccionadoLive.vehiculo?.placa || "Sin placa",
+        distanciaKm: distanciaSeleccionada,
+        velocidadMs: seleccionadoLive.velocidadMs ?? null,
+        latitud: seleccionadoLive.latitud,
+        longitud: seleccionadoLive.longitud,
+      };
+    }
+    if (rutaMasCercana) {
+      return {
+        nombreRuta: rutaMasCercana.nombre_ruta || "Ruta cercana",
+        placa: rutaMasCercana.placa_vehiculo || "Camión",
+        distanciaKm: rutaMasCercana.distancia_km ?? null,
+        velocidadMs: velocidadCercana,
+        latitud: null,
+        longitud: null,
+      };
+    }
+    return null;
+  }, [
+    seleccionadoLive,
+    rutaMasCercana,
+    distanciaSeleccionada,
+    velocidadCercana,
+  ]);
 
   const onSeleccionarMarcador = async (marcador) => {
     if (!marcador?.recorridoId) return;
@@ -137,17 +174,17 @@ export default function MapaPublicoScreen({ navigation }) {
     );
   }
 
-  return (
-    <SafeAreaView style={styles.safe} edges={["top"]}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Recolección en vivo</Text>
-        <Text style={styles.subtitle}>
-          {marcadores.length} camión(es) activo(s)
-          {!estaActualizado ? " · sin actualizar" : ""}
-        </Text>
-      </View>
+  const textoSubtitulo =
+    marcadores.length === 0
+      ? "No hay recorridos activos ahora."
+      : `${marcadores.length} camión(es) activo(s)${
+          !estaActualizado ? " · reconectando" : ""
+        }`;
 
-      <View style={styles.mapArea}>
+  return (
+    <View style={styles.screen}>
+      {/* Mapa de fondo a pantalla completa */}
+      <View style={StyleSheet.absoluteFillObject}>
         <MapaRecorridos
           ref={mapaRef}
           marcadores={marcadores}
@@ -155,10 +192,53 @@ export default function MapaPublicoScreen({ navigation }) {
           onSeleccionar={onSeleccionarMarcador}
           ubicacionCiudadano={coordenadas}
         />
+      </View>
+
+      {/* Overlay superior: título + indicador de salud Realtime */}
+      <View
+        pointerEvents="box-none"
+        style={[styles.overlaySuperior, { paddingTop: insets.top + 8 }]}
+      >
+        <View style={styles.filaSuperior}>
+          <View style={styles.bloqueTitulo}>
+            <Text style={styles.title}>Recolección en vivo</Text>
+            <Text style={styles.subtitle}>{textoSubtitulo}</Text>
+          </View>
+          <EstadoConexionBadge estaActualizado={estaActualizado} />
+        </View>
+      </View>
+
+      {/* Tarjeta flotante inferior + FAB, apilados desde el borde inferior */}
+      <View style={styles.apiladoInferior}>
+        <View
+          pointerEvents="box-none"
+          style={[styles.wrapTarjeta, { paddingBottom: insets.bottom + 10 }]}
+        >
+          <TarjetaRutaCercana
+            camion={camionTarjeta}
+            cargando={cargandoCercana || cargandoUbicacion}
+            error={errorCercana || errorUbicacion}
+            permisoDenegado={permisoDenegado}
+            onSolicitarUbicacion={onSolicitarRutaCercana}
+            onCentrar={(lat, lon) => mapaRef.current?.centrarEnCamion(lat, lon)}
+            onCerrar={seleccionadoLive ? () => setSeleccionadoId(null) : undefined}
+            onVerDetalle={
+              seleccionadoLive
+                ? () =>
+                    navigation.navigate("DetalleRuta", {
+                      marcador: seleccionadoLive,
+                      distanciaKm: distanciaSeleccionada,
+                    })
+                : undefined
+            }
+          />
+        </View>
+
         <TouchableOpacity
           style={styles.fabUbicacion}
           onPress={onRetomarMiUbicacion}
           disabled={centrandoEnMi || cargandoUbicacion}
+          accessibilityRole="button"
           accessibilityLabel="Centrar en mi ubicación"
         >
           {centrandoEnMi || cargandoUbicacion ? (
@@ -168,39 +248,17 @@ export default function MapaPublicoScreen({ navigation }) {
           )}
         </TouchableOpacity>
       </View>
-
-      <View style={styles.footer}>
-        <IndicadorCercania
-          rutaMasCercana={rutaMasCercana}
-          velocidadMsCamion={velocidadCercana}
-          cargando={cargandoUbicacion || cargandoCercana}
-          error={errorCercana || errorUbicacion}
-          permisoDenegado={permisoDenegado}
-          onSolicitarUbicacion={onSolicitarRutaCercana}
-        />
-
-        {marcadores.length === 0 ? (
-          <Text style={styles.empty}>No hay recorridos activos ahora.</Text>
-        ) : null}
-
-        <TarjetaRuta
-          marcador={seleccionadoLive}
-          distanciaKm={distanciaSeleccionada}
-          onCerrar={() => setSeleccionadoId(null)}
-          onVerDetalle={(m) =>
-            navigation.navigate("DetalleRuta", {
-              marcador: m,
-              distanciaKm: distanciaSeleccionada,
-            })
-          }
-        />
-      </View>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: "#F7FAFC" },
+  screen: {
+    flex: 1,
+    backgroundColor: "#F7FAFC",
+    justifyContent: "flex-end",
+  },
   centered: {
     flex: 1,
     alignItems: "center",
@@ -208,14 +266,46 @@ const styles = StyleSheet.create({
     padding: 24,
     gap: 10,
   },
-  header: { paddingHorizontal: 16, paddingVertical: 10 },
-  title: { fontSize: 22, fontWeight: "700", color: "#1A202C" },
-  subtitle: { marginTop: 2, color: "#718096" },
-  mapArea: { flex: 1 },
-  fabUbicacion: {
+  overlaySuperior: {
     position: "absolute",
-    right: 14,
-    bottom: 14,
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: 16,
+  },
+  filaSuperior: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  bloqueTitulo: {
+    flexShrink: 1,
+    backgroundColor: "rgba(255,255,255,0.92)",
+    borderRadius: 12,
+    borderCurve: "continuous",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    shadowColor: "#000",
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 2,
+  },
+  title: { fontSize: 18, fontWeight: "700", color: "#1A202C" },
+  subtitle: { marginTop: 2, fontSize: 12, color: "#4A5568" },
+  apiladoInferior: {
+    paddingHorizontal: 16,
+    gap: 10,
+  },
+  wrapTarjeta: {
+    width: "100%",
+  },
+  fabUbicacion: {
+    alignSelf: "flex-end",
+    marginBottom: 12,
     width: 48,
     height: 48,
     borderRadius: 24,
@@ -231,14 +321,6 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
   },
   fabTexto: { fontSize: 22, color: "#1A365D", fontWeight: "700" },
-  footer: {
-    padding: 12,
-    gap: 10,
-    borderTopWidth: 1,
-    borderTopColor: "#E2E8F0",
-    backgroundColor: "#F7FAFC",
-  },
-  empty: { textAlign: "center", color: "#718096" },
   muted: { color: "#718096", textAlign: "center" },
   errorTitle: { fontSize: 18, fontWeight: "700", color: "#1A202C" },
   retry: {

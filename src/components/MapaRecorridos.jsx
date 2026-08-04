@@ -22,7 +22,7 @@ const DELTA_CERCANO = { latitudeDelta: 0.06, longitudeDelta: 0.06 };
 /**
  * Solo renderiza marcadores animados y polylines. El estado vive en el hook.
  * Prioridad de cámara inicial: usuario (solo tras FAB) → primer camión → Buenaventura.
- * Expone centrarEnUsuario({ latitud, longitud }) vía ref.
+ * Expone centrarEnUsuario({ latitud, longitud }) y centrarEnCamion(lat, lon) vía ref.
  */
 const MapaRecorridos = forwardRef(function MapaRecorridos(
   { marcadores, seleccionadoId, onSeleccionar, ubicacionCiudadano },
@@ -45,6 +45,9 @@ const MapaRecorridos = forwardRef(function MapaRecorridos(
   useImperativeHandle(ref, () => ({
     centrarEnUsuario: ({ latitud, longitud }) => {
       animarA(latitud, longitud, 700);
+    },
+    centrarEnCamion: (latitud, longitud) => {
+      animarA(latitud, longitud, 600);
     },
   }));
 

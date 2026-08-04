@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "../api/supabaseClient";
 
 const CANAL_LIVE = "posiciones-live-ciudadano";
+
+/**
+ * Formatea cualquier error a un string seguro sin asumir que sea un Error.
+ * @param {unknown} err
+ */
+function formatearError(err) {
+  return err instanceof Error ? err.message : String(err);
+}
 
 /**
  * Carga recorridos en_curso + posiciones_live y mantiene un canal Realtime.
@@ -13,10 +21,17 @@ export function useRecorridosActivos() {
   const [error, setError] = useState(null);
   const [estaActualizado, setEstaActualizado] = useState(true);
 
-  const cargarInicial = useCallback(async () => {
-    setCargando(true);
-    setError(null);
+  /**
+   * Promesa de fetch en vuelo (dedupe): evita consultas concurrentes y
+   * asegura que los datos aplicados siempre correspondan a la petición vigente.
+   */
+  const enVueloRef = useRef(null);
 
+  /**
+   * Fetch + merge de recorridos y posiciones_live. Sin efectos de estado.
+   * Devuelve el array de marcadores o lanza un Error.
+   */
+  const obtenerDatos = useCallback(async () => {
     const { data: recorridos, error: errorRecorridos } = await supabase
       .from("recorridos")
       .select(
@@ -34,8 +49,6 @@ export function useRecorridosActivos() {
       .eq("estado", "en_curso");
 
     if (errorRecorridos) {
-      setCargando(false);
-      setError(`[useRecorridosActivos] ${errorRecorridos.message}`);
       throw new Error(`[useRecorridosActivos] ${errorRecorridos.message}`);
     }
 
@@ -46,8 +59,6 @@ export function useRecorridosActivos() {
       );
 
     if (errorLive) {
-      setCargando(false);
-      setError(`[useRecorridosActivos] ${errorLive.message}`);
       throw new Error(`[useRecorridosActivos] ${errorLive.message}`);
     }
 
@@ -55,7 +66,7 @@ export function useRecorridosActivos() {
       (lives || []).map((p) => [p.recorrido_id, p]),
     );
 
-    const unidos = (recorridos || []).map((rec) => {
+    return (recorridos || []).map((rec) => {
       const live = livePorRecorrido.get(rec.id) || null;
       return {
         recorridoId: rec.id,
@@ -71,19 +82,62 @@ export function useRecorridosActivos() {
         updatedAt: live?.updated_at ?? null,
       };
     });
+  }, []);
 
+  /**
+   * Dedupe de peticiones: reutiliza la petición en vuelo si existe, o inicia una nueva.
+   * Previene la carrera entre la carga inicial y los refrescos Realtime.
+   */
+  const ejecutarFetch = useCallback(() => {
+    if (enVueloRef.current) return enVueloRef.current;
+    const promesa = obtenerDatos().finally(() => {
+      enVueloRef.current = null;
+    });
+    enVueloRef.current = promesa;
+    return promesa;
+  }, [obtenerDatos]);
+
+  /** Aplica datos frescos al estado de marcadores. */
+  const aplicarDatos = useCallback((unidos) => {
     setMarcadores(unidos);
     setEstaActualizado(true);
-    setCargando(false);
-    return unidos;
   }, []);
+
+  const cargarInicial = useCallback(async () => {
+    setCargando(true);
+    setError(null);
+    try {
+      const unidos = await ejecutarFetch();
+      aplicarDatos(unidos);
+      setCargando(false);
+      return unidos;
+    } catch (err) {
+      const mensaje = formatearError(err);
+      setCargando(false);
+      setError(mensaje);
+      throw new Error(mensaje);
+    }
+  }, [ejecutarFetch, aplicarDatos]);
+
+  /**
+   * Refresco en segundo plano: NO pone `cargando` en true ni reinicia `error`
+   * a null (evita el parpadeo de carga ante eventos Realtime).
+   */
+  const refrescarSilencioso = useCallback(async () => {
+    try {
+      const unidos = await ejecutarFetch();
+      aplicarDatos(unidos);
+    } catch {
+      setEstaActualizado(false);
+    }
+  }, [ejecutarFetch, aplicarDatos]);
 
   useEffect(() => {
     let activo = true;
 
     cargarInicial().catch((err) => {
       if (activo) {
-        setError(err.message);
+        setError(formatearError(err));
         setCargando(false);
       }
     });
@@ -109,8 +163,8 @@ export function useRecorridosActivos() {
           setMarcadores((prev) => {
             const idx = prev.findIndex((m) => m.recorridoId === row.recorrido_id);
             if (idx === -1) {
-              // Nuevo camión: recargar metadata
-              cargarInicial().catch(() => setEstaActualizado(false));
+              // Nuevo camión: recargar metadata en segundo plano.
+              refrescarSilencioso();
               return prev;
             }
             const actual = prev[idx];
@@ -145,18 +199,19 @@ export function useRecorridosActivos() {
       activo = false;
       supabase.removeChannel(canal);
     };
-  }, [cargarInicial]);
+  }, [cargarInicial, refrescarSilencioso]);
 
   const reintentar = useCallback(async () => {
     try {
       await cargarInicial();
-    } catch (err) {
-      setError(err.message);
+    } catch {
+      // El error ya quedó expuesto en estado por cargarInicial.
     }
   }, [cargarInicial]);
 
   return {
-    marcadores,
+    // Garantía central: `marcadores` siempre se exporta como arreglo.
+    marcadores: marcadores || [],
     cargando,
     error,
     estaActualizado,

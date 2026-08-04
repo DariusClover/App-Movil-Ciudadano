@@ -43,3 +43,7 @@ yarn-error.*
 
 # coverage
 coverage/
+
+.agents
+skills-lock.json
+AGENTS.md
